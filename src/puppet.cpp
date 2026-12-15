@@ -558,6 +558,11 @@ const f32 kLanternHangLength = 17.0f;
 
 cXyz s_lanternHangTarget;
 bool s_lanternHangHaveTarget = false;
+// Where the puppet's own lantern puts its flame (the hanging part's end, like the game's
+// kandelaarModelCallBack(): joint 1 + 17 units down it), set when the lantern calcs. A VR
+// player's glow/flame goes here instead of where they sent it, so it stays in the lantern.
+cXyz s_lanternHangFlame;
+bool s_lanternHangFlameValid = false;
 
 int puppet_kantera_callback(J3DJoint*, int phase) {
 
@@ -584,6 +589,8 @@ int puppet_kantera_callback(J3DJoint*, int phase) {
     if (len < 0.01f) return 1;
 
     const cXyz yAxis(-down.x / len, -down.y / len, -down.z / len);
+    s_lanternHangFlame = jointPos - yAxis * kLanternHangLength;
+    s_lanternHangFlameValid = true;
 
     cXyz ref(J3DSys::mCurrentMtx[0][2], J3DSys::mCurrentMtx[1][2], J3DSys::mCurrentMtx[2][2]);
     cXyz xAxis = yAxis.outprod(ref);
@@ -2691,6 +2698,8 @@ void draw_puppet_attachments(daAlink_c* alink) {
     draw_puppet_chain();
     J3DModelData* bodyData = pup().model->getModelData();
     if (bodyData == nullptr) return;
+    s_lanternHangFlameValid = false;
+    const bool vrPuppet = vr_pose_active(pup().vr, s_puppetFrame, kVrPoseHead);
 
     for (int i = 0; i < kPuppetAttachSlots; ++i) {
         const AttachedModelSnapshot& att = pup().attached[i];
@@ -2747,8 +2756,10 @@ void draw_puppet_attachments(daAlink_c* alink) {
             J3DModelData* lanternData = model->getModelData();
             if (lanternData != nullptr && lanternData->getJointNum() > kLanternHangJoint) {
 
-                s_lanternHangHaveTarget =
-                    s_pupId < kCoopMaxPlayers && s_lanternFlame[s_pupId].ttl > 0;
+                // A VR player's lantern hangs straight down: the VR port turns its swing off
+                // and the flame point of a tracked hand isn't worth chasing.
+                s_lanternHangHaveTarget = s_pupId < kCoopMaxPlayers && s_lanternFlame[s_pupId].ttl > 0 &&
+                                          !vr_pose_active(pup().vr, s_puppetFrame, kVrPoseHead);
                 if (s_lanternHangHaveTarget) s_lanternHangTarget = s_lanternFlame[s_pupId].pos;
                 lanternData->getJointNodePointer(kLanternHangJoint)
                     ->setCallBack(puppet_kantera_callback);
@@ -2756,6 +2767,14 @@ void draw_puppet_attachments(daAlink_c* alink) {
         }
 
         if (att.kind == kPuppetHeldLanternGlow) {
+            // VR player: the flame goes where this puppet's own lantern (drawn earlier in this
+            // loop, hanging straight down from the posed hand) has it. Their sent glow position
+            // comes from a different moment of the hand than the lantern's, so it drifted off.
+            if (vrPuppet && s_lanternHangFlameValid) {
+                world[0][3] = s_lanternHangFlame.x;
+                world[1][3] = s_lanternHangFlame.y;
+                world[2][3] = s_lanternHangFlame.z;
+            }
 
             J3DModelData* glowData = model->getModelData();
             if (glowData != nullptr) {
@@ -4896,7 +4915,30 @@ bool body_hand_shapes_apply(J3DModel* body, u8 leftIdx, u8 rightIdx, BodyHandGua
     bool any = false;
     const u8 wanted[2] = {leftIdx, rightIdx};
     for (int h = 0; h < 2; ++h) {
-        if (!hand_index_is_body(wanted[h])) continue;
+        if (!hand_index_is_body(wanted[h])) {
+            // The shown hand comes from the separate hands model: hide the body's own hand mesh on
+            // that side (al_handLA_m / al_handRA_m, bl_ in Ordon clothes), like the game's
+            // setDrawHand() does. The puppet's body data doesn't keep them hidden, so both drew:
+            // a VR player's sword hand showed the body's closed fist inside the open hands-model
+            // shape (seen with Swap Sword/Shield Hands, where they differ).
+            if (wanted[h] == 0xFE) continue;
+            JUTNameTab* names = data->getMaterialName();
+            if (names == nullptr) continue;
+            const char* want = h == 0 ? "handLA" : "handRA";
+            for (u16 i = 0; i < num; ++i) {
+                const char* n = names->getName(i);
+                if (n == nullptr || std::strstr(n, want) == nullptr) continue;
+                J3DMaterial* m = data->getMaterialNodePointer(i);
+                J3DShape* shp = (m != nullptr) ? m->getShape() : nullptr;
+                if (shp == nullptr) break;
+                guard.shape[h] = shp;
+                guard.wasHidden[h] = shp->checkFlag(J3DShpFlag_Visible);
+                shp->hide();
+                any = true;
+                break;
+            }
+            continue;
+        }
         const u16 mat = static_cast<u16>(wanted[h] & 0x7F);
         if (mat >= num) continue;
         J3DMaterial* m = data->getMaterialNodePointer(mat);
@@ -4949,6 +4991,21 @@ void shape_vis_restore(ShapeVisGuard& guard) {
     guard.modelData = nullptr;
 }
 
+void draw_equipment_at_mtx(J3DModel* model, MtxP mtx, int hideMaterial = -1) {
+    if (model == nullptr) return;
+    PuppetGuard guard;
+    const bool guarded = puppet_guard_begin(model, guard);
+    ShapeVisGuard vis;
+    const bool visGuarded = shape_vis_force_show(model, vis);
+    if (hideMaterial >= 0 && visGuarded && hideMaterial < model->getModelData()->getMaterialNum()) {
+        J3DMaterial* mat = model->getModelData()->getMaterialNodePointer(static_cast<u16>(hideMaterial));
+        if (mat != nullptr && mat->getShape() != nullptr) mat->getShape()->hide();
+    }
+    renderModelAtMtx(model, mtx, nullptr);
+    if (visGuarded) shape_vis_restore(vis);
+    if (guarded) puppet_guard_end(guard);
+}
+
 void draw_equipment_at_joint(J3DModel* model, u16 joint, int hideMaterial = -1) {
     if (model == nullptr || pup().model == nullptr) return;
     J3DModelData* bodyData = pup().model->getModelData();
@@ -4998,7 +5055,13 @@ void draw_puppet_equipment() {
 
         const bool own = pup().swordModel != nullptr &&
                          !standin_owns_data(pup().swordModel->getModelData());
-        if (pup().swordInHand) {
+        // A VR player's sword in a tracked hand, with the grip they sent: either hand ("Swap
+        // Sword/Shield Hands" puts it in the right one, off the game's sword joint).
+        Mtx vrMtx;
+        if (vr_pose_item_mtx(pup().vr, s_puppetFrame, pup().model, 0, vrMtx)) {
+            const int tie = own && pup().swordId == kPuppetSwordWood ? 1 : -1;
+            draw_equipment_at_mtx(pup().swordModel, vrMtx, tie);
+        } else if (pup().swordInHand) {
             const int tie = own && pup().swordId == kPuppetSwordWood ? 1 : -1;
             draw_equipment_at_joint(pup().swordModel, pup().swordJoint, tie);
         } else {
@@ -5032,7 +5095,10 @@ void draw_puppet_equipment() {
         }
     }
     if (pup().wantShield && !shieldSwapping) {
-        if (pup().shieldInHand) {
+        Mtx vrMtx;
+        if (vr_pose_item_mtx(pup().vr, s_puppetFrame, pup().model, 1, vrMtx)) {
+            draw_equipment_at_mtx(pup().shieldModel, vrMtx);
+        } else if (pup().shieldInHand) {
             draw_equipment_at_joint(pup().shieldModel, pup().shieldJoint);
         } else {
             draw_equipment_on_back(pup().shieldModel, pup().sheathJoint,
@@ -6952,6 +7018,18 @@ bool puppet_hook_sword_mtx(uint8_t playerId, float out[3][4], bool* master) {
         for (int c = 0; c < 4; ++c) out[r][c] = m[r][c];
     }
     if (master != nullptr) *master = pup().swordId == kPuppetSwordMaster;
+    return true;
+}
+
+bool puppet_hook_vr_lantern_flame(uint8_t playerId, float* x, float* y, float* z) {
+    if (playerId >= kMaxPuppets || playerId >= kCoopMaxPlayers || playerId == coop_net_local_id()) return false;
+    PuppetScope scope(playerId);
+    if (pup().state != 2 || !vr_pose_active(pup().vr, s_puppetFrame, kVrPoseHead)) return false;
+    const PuppetLanternFlame& f = s_lanternFlame[playerId];
+    if (f.ttl <= 0) return false;
+    *x = f.pos.x;
+    *y = f.pos.y;
+    *z = f.pos.z;
     return true;
 }
 

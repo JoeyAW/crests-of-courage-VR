@@ -179,6 +179,17 @@ void quat_nlerp(float q[4], const float to[4], float t) {
 
 float yaw_rad(int16_t s) { return static_cast<float>(s) * (kPi / 32768.0f); }
 
+// m with its rotation columns normalized (joint matrices can carry a little scale).
+void munscaled(const M34 m, M34 out) {
+    mcopy(m, out);
+    for (int c = 0; c < 3; ++c) {
+        const float l = std::sqrt(out[0][c] * out[0][c] + out[1][c] * out[1][c] + out[2][c] * out[2][c]);
+        if (l > 1e-6f) {
+            for (int r = 0; r < 3; ++r) out[r][c] /= l;
+        }
+    }
+}
+
 int16_t pack_unit(float v) {
     const float s = std::round(std::max(-1.0f, std::min(1.0f, v)) * kVrQuatScale);
     return static_cast<int16_t>(s);
@@ -526,7 +537,8 @@ bool vr_pose_game_has_vr() {
     return s_getPose != nullptr;
 }
 
-void vr_pose_capture(daAlink_c* alink, VrPoseSnapshot& out, int16_t* angleY) {
+void vr_pose_capture(daAlink_c* alink, VrPoseSnapshot& out, int16_t* angleY, J3DModel* sword,
+    J3DModel* shield) {
     std::memset(&out, 0, sizeof(out));
     resolve_pose_fn();
     if (s_getPose == nullptr || alink == nullptr) return;
@@ -574,6 +586,52 @@ void vr_pose_capture(daAlink_c* alink, VrPoseSnapshot& out, int16_t* angleY) {
         out.handPos[s][2] = pack_pos(rel.z);
         out.flags |= snapFlags[s];
     }
+
+    // Sword/shield in a tracked hand: the VR port draws them on the tracked hand with its own
+    // grip, which with "Swap Sword/Shield Hands" is the OTHER hand than the game's item joint
+    // and a mirrored grip, so send where the model actually is relative to the hand holding it.
+    // Not tied to any equip state: an item close to a hand is drawn where it really is either
+    // way, so a sheathed sword the hand passes by still lands on the back.
+    constexpr float kItemInHandRange = 30.0f;
+    J3DModel* items[2] = {sword, shield};
+    const uint8_t inHandFlag[2] = {kVrItemSwordInHand, kVrItemShieldInHand};
+    const uint8_t rightFlag[2] = {kVrItemSwordRightHand, kVrItemShieldRightHand};
+    for (int it = 0; it < 2; ++it) {
+        if (items[it] == nullptr) continue;
+        M34 base;
+        mcopy(items[it]->getBaseTRMtx(), base);
+        int best = -1;
+        float bestDist = kItemInHandRange;
+        for (int s = 0; s < 2; ++s) {
+            if ((pose.flags & apiFlags[s]) == 0) continue;
+            const float d = len(mpos(base) - mpos(handMtx[s]));
+            if (d < bestDist) {
+                bestDist = d;
+                best = s;
+            }
+        }
+        if (best < 0) continue;
+        M34 hand, handInv, local;
+        munscaled(handMtx[best], hand);
+        if (!minverse(hand, handInv)) continue;
+        mconcat(handInv, base, local);
+        quat_from_mtx(local, q);
+        pack_quat(q, out.itemQuat[it]);
+        out.itemPos[it][0] = pack_pos(local[0][3]);
+        out.itemPos[it][1] = pack_pos(local[1][3]);
+        out.itemPos[it][2] = pack_pos(local[2][3]);
+        out.itemFlags |= inHandFlag[it];
+        if (best == 1) out.itemFlags |= rightFlag[it];
+    }
+}
+
+bool vr_pose_hands_tracked() {
+    resolve_pose_fn();
+    if (s_getPose == nullptr) return false;
+    DuskVrPlayerPose pose{};
+    pose.size = sizeof(pose);
+    return s_getPose(&pose) && (pose.flags & DUSK_VR_POSE_HEAD) != 0 &&
+           (pose.flags & (DUSK_VR_POSE_LEFT_HAND | DUSK_VR_POSE_RIGHT_HAND)) != 0;
 }
 
 void vr_pose_reset(VrPuppetPose& pose) {
@@ -599,11 +657,33 @@ void vr_pose_receive(VrPuppetPose& pose, const VrPoseSnapshot& snap, uint32_t fr
             std::memcpy(pose.drawHandPos[s], pose.handPos[s], sizeof(pose.handPos[s]));
         }
     }
+    pose.itemFlags = snap.itemFlags;
+    for (int it = 0; it < 2; ++it) {
+        unpack_quat(snap.itemQuat[it], pose.itemQuat[it]);
+        for (int i = 0; i < 3; ++i) pose.itemPos[it][i] = static_cast<float>(snap.itemPos[it][i]) / kVrPosScale;
+    }
 }
 
 bool vr_pose_active(const VrPuppetPose& pose, uint32_t frame, uint8_t flags) {
     return (pose.flags & flags) == flags && (pose.flags & kVrPoseHead) != 0 &&
            frame - pose.lastFrame <= kStaleTicks;
+}
+
+bool vr_pose_item_mtx(const VrPuppetPose& pose, uint32_t frame, J3DModel* body, int item,
+    float out[3][4]) {
+    if (item < 0 || item > 1 || body == nullptr) return false;
+    const uint8_t inHand = item == 0 ? kVrItemSwordInHand : kVrItemShieldInHand;
+    if ((pose.itemFlags & inHand) == 0) return false;
+    const bool right = (pose.itemFlags & (item == 0 ? kVrItemSwordRightHand : kVrItemShieldRightHand)) != 0;
+    if (!vr_pose_active(pose, frame, right ? kVrPoseRightHand : kVrPoseLeftHand)) return false;
+    J3DModelData* data = body->getModelData();
+    if (data == nullptr || data->getJointNum() <= kRightHandJoint) return false;
+    M34 hand, local;
+    munscaled(body->getAnmMtx(right ? kRightHandJoint : kLeftHandJoint), hand);
+    mtx_from_quat(pose.itemQuat[item], local);
+    mset_pos(local, {pose.itemPos[item][0], pose.itemPos[item][1], pose.itemPos[item][2]});
+    mconcat(hand, local, out);
+    return true;
 }
 
 VrPoseCalcScope::VrPoseCalcScope(J3DModel* model, VrPuppetPose& pose, int16_t yaw, uint32_t frame,

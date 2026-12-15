@@ -2160,15 +2160,24 @@ void send_local_snapshot() {
             looks_like_live_data(alink->mpKanteraModel) && bodyData != nullptr &&
             alink->checkNoResetFlg2(daAlink_c::FLG2_UNK_1))
         {
-            add_attachment(kPuppetHeldLantern, alink->mpKanteraModel, alink->mLeftItemJntNo, 0xFFFF,
-                0.0f);
+            // VR: the lantern is on a tracked hand (either one) and the puppet's hands are posed
+            // from the tracked ones, so send it, and its glow (the flame point the puppet hangs
+            // the lantern toward), relative to the hand holding it. Relative to the body root,
+            // the glow ended up beside the puppet's lantern and it hung sideways.
+            const bool vrHands = vr_pose_hands_tracked();
+            uint16_t lanternJoint = alink->mLeftItemJntNo;
+            if (vrHands) {
+                const uint16_t nearest = nearest_hand_joint(alink->mpKanteraModel);
+                if (nearest != kPuppetHeldJointRoot) lanternJoint = nearest;
+            }
+            add_attachment(kPuppetHeldLantern, alink->mpKanteraModel, lanternJoint, 0xFFFF, 0.0f);
 
             if (alink->mpKanteraGlowModel != nullptr &&
                 looks_like_live_data(alink->mpKanteraGlowModel))
             {
                 const f32 burning = alink->checkNoResetFlg1(daAlink_c::FLG1_UNK_80) ? 1.0f : 0.0f;
                 add_attachment(kPuppetHeldLanternGlow, alink->mpKanteraGlowModel,
-                    kPuppetHeldJointRoot, 0xFFFF, 0.0f, burning);
+                    vrHands ? lanternJoint : kPuppetHeldJointRoot, 0xFFFF, 0.0f, burning);
             }
         }
     } else if (alink != nullptr && localIsWolf) {
@@ -2314,7 +2323,15 @@ void send_local_snapshot() {
 
     // Crests of Courage VR: our headset and tracked hands, when the game is the VR port, and
     // the body facing the headset the way the VR port draws it.
-    vr_pose_capture(alink, snapshot.vr, &snapshot.angleY);
+    {
+        const bool itemsReadable = alink != nullptr && !modelsUnsafe && !localIsWolf &&
+                                   !alink->checkNoResetFlg2(daPy_py_c::FLG2_STATUS_WINDOW_DRAW);
+        J3DModel* sword =
+            itemsReadable && coop_ptr_looks_live(alink->mSwordModel) ? alink->mSwordModel : nullptr;
+        J3DModel* shield =
+            itemsReadable && coop_ptr_looks_live(alink->mShieldModel) ? alink->mShieldModel : nullptr;
+        vr_pose_capture(alink, snapshot.vr, &snapshot.angleY, sword, shield);
+    }
 
     snapshot.tevTint = 0;
     snapshot.tevTintOn = 0;

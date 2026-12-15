@@ -173,6 +173,15 @@ enum VrPoseSnapshotFlags : uint8_t {
     kVrPoseLeftHand = 1 << 1,
     kVrPoseRightHand = 1 << 2,
 };
+// Sword [0] / shield [1] held in a tracked hand. The VR port can put either in either hand
+// ("Swap Sword/Shield Hands") with its own grip, so the item's transform relative to the hand
+// joint holding it is sent as is (itemQuat/itemPos), in the hand joint's unscaled frame.
+enum VrPoseItemFlags : uint8_t {
+    kVrItemSwordInHand = 1 << 0,
+    kVrItemSwordRightHand = 1 << 1,
+    kVrItemShieldInHand = 1 << 2,
+    kVrItemShieldRightHand = 1 << 3,
+};
 const float kVrQuatScale = 32767.0f;
 const float kVrPosScale = 64.0f;
 struct VrPoseSnapshot {
@@ -181,6 +190,10 @@ struct VrPoseSnapshot {
     int16_t headQuat[4];
     int16_t handPos[2][3];
     int16_t handQuat[2][4];
+    uint8_t itemFlags;
+    uint8_t pad2;
+    int16_t itemQuat[2][4];
+    int16_t itemPos[2][3];
 };
 
 struct PlayerSnapshot {
@@ -365,9 +378,9 @@ static_assert(sizeof(PlayerSnapshot) ==
             16 + 16 + (kPuppetAttachSlots * 61) + 6 + 1 + 1 + 1 + 2 +
             (kPuppetChainPts * 3 * 4) + 1 + 12 + 24 + 2 + 1 + 2 + 12 + 1 + 4 + 4 +
             4   + 1   + 18   + 18   + 6   + 4   +
-            2   + 1   + 14  + 38  ,
+            2   + 1   + 14  + 68  ,
     "PlayerSnapshot must stay tightly packed");
-static_assert(sizeof(VrPoseSnapshot) == 2 + 8 + 12 + 16, "VrPoseSnapshot must stay tightly packed");
+static_assert(sizeof(VrPoseSnapshot) == 2 + 8 + 12 + 16 + 2 + 16 + 12, "VrPoseSnapshot must stay tightly packed");
 
 static_assert(sizeof(MidnaSnapshot) != sizeof(PlayerSnapshot),
     "MidnaSnapshot and PlayerSnapshot must differ in size - handle_udp_event dispatches on it");

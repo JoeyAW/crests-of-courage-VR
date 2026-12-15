@@ -33,20 +33,34 @@ struct VrPuppetPose {
     float drawHeadQuat[4] = {0, 0, 0, 1};
     float drawHandPos[2][3] = {};
     float drawHandQuat[2][4] = {{0, 0, 0, 1}, {0, 0, 0, 1}};
+    // Sword [0] / shield [1] in a tracked hand (VrPoseItemFlags), relative to that hand joint.
+    uint8_t itemFlags = 0;
+    float itemQuat[2][4] = {{0, 0, 0, 1}, {0, 0, 0, 1}};
+    float itemPos[2][3] = {};
 };
 
 // Sender. Fills snapshot.vr (all zero when there's no VR pose to show). `angleY` is the facing
 // being sent (shape_angle.y): when the VR port draws the body turned to the headset, it's
 // replaced with that drawn yaw, so others see the body facing the way the VR player sees it.
-void vr_pose_capture(daAlink_c* alink, VrPoseSnapshot& out, int16_t* angleY);
+// `sword`/`shield`: Link's sword and shield models, or null when they can't be read safely;
+// one sitting in a tracked hand is sent with its grip relative to that hand.
+void vr_pose_capture(daAlink_c* alink, VrPoseSnapshot& out, int16_t* angleY, J3DModel* sword,
+    J3DModel* shield);
 // True once the game turned out to be the VR port (dusk_vr_get_player_pose resolved).
 bool vr_pose_game_has_vr();
+// The VR port is sending our tracked hands right now.
+bool vr_pose_hands_tracked();
 
 // Receiver.
 void vr_pose_reset(VrPuppetPose& pose);
 void vr_pose_receive(VrPuppetPose& pose, const VrPoseSnapshot& snap, uint32_t frame);
 // The puppet's VR pose is current: recent enough and has these flags.
 bool vr_pose_active(const VrPuppetPose& pose, uint32_t frame, uint8_t flags);
+// Where to draw the sword (item 0) or shield (item 1) when the VR player holds it in a tracked
+// hand: the puppet's posed hand joint * the grip they sent. False -> not held in a tracked hand
+// (draw it the normal way). Call after the body's calc(), so the hand joints are posed.
+bool vr_pose_item_mtx(const VrPuppetPose& pose, uint32_t frame, J3DModel* body, int item,
+    float out[3][4]);
 
 // Around the puppet body's calc(): installs the calc callback that applies `pose` (with the
 // puppet facing `yaw`), and puts back whatever callback the model had. `wolf` puppets are left
