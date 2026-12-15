@@ -469,7 +469,14 @@ bool is_light_sword_effect(u16 id) {
 
 void emit_particle(dPa_control_c* particles, daAlink_c* alink, const MsgParticleEntry& e, f32 x,
     f32 y, f32 z, KeySlot* slot) {
-    const cXyz pos(x + e.rel[0], y + e.rel[1], z + e.rel[2]);
+    cXyz pos(x + e.rel[0], y + e.rel[1], z + e.rel[2]);
+    // A VR player's lantern fire: their puppet's lantern hangs from its posed (tracked) hand, which
+    // isn't where their own hand is relative to their position, so the flame is put on the
+    // puppet's lantern instead of at the offset they sent.
+    if (slot != nullptr && (e.id == ID_ZI_J_KANTERA_FIRE || e.id == ID_ZI_J_KANTERA_SWINGFIRE)) {
+        float fx, fy, fz;
+        if (puppet_hook_vr_lantern_flame(slot->sender, &fx, &fy, &fz)) pos.set(fx, fy, fz);
+    }
     const csXyz rot(e.rot[0], e.rot[1], e.rot[2]);
     const cXyz scale(e.scale[0], e.scale[1], e.scale[2]);
     const GXColor prm = {e.prm[0], e.prm[1], e.prm[2], e.prm[3]};

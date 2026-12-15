@@ -746,6 +746,9 @@ bool puppet_hook_player_active(uint8_t playerId);
 bool puppet_hook_sword_mtx(uint8_t playerId, float out[3][4], bool* master);
 
 bool puppet_hook_joint_mtx(uint8_t playerId, int joint, float out[3][4]);
+// A VR player's lantern flame point on their puppet (the bottom of the lantern drawn in their
+// tracked hand); false for flatscreen players or when no lit lantern was drawn recently.
+bool puppet_hook_vr_lantern_flame(uint8_t playerId, float* x, float* y, float* z);
 bool puppet_hook_pose_fresh(uint8_t playerId);
 
 bool puppet_hook_fx_pos(uint8_t playerId, float* x, float* y, float* z);
